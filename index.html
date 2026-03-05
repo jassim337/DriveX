@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VR Driving Assistant</title>
+    <!-- Include A-Frame Next Core -->
+    <script src="https://aframe.io/releases/1.4.2/aframe.min.js"></script>
+
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Inter', sans-serif;
+            background-color: #000;
+        }
+
+        .ui-instructions {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 1000;
+            background: rgba(0, 0, 0, 0.7);
+            color: #fff;
+            padding: 15px 25px;
+            border-radius: 12px;
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+            pointer-events: none;
+        }
+
+        .ui-instructions h1 {
+            margin: 0 0 10px 0;
+            font-size: 1.2rem;
+            color: #4CC3D9;
+        }
+
+        .ui-instructions p {
+            margin: 5px 0;
+            font-size: 0.9rem;
+            opacity: 0.9;
+        }
+
+        .key {
+            background: #333;
+            padding: 2px 6px;
+            border-radius: 4px;
+            border: 1px solid #555;
+            font-family: monospace;
+            color: #FFC65C;
+        }
+    </style>
+
+    <script>
+        // Custom component for handling vehicle driving physics and HUD
+        AFRAME.registerComponent('drive-controls', {
+            schema: {
+                acceleration: { type: 'number', default: 15 },   // Forward acceleration rate
+                maxSpeed: { type: 'number', default: 35 },       // Maximum forward speed
+                maxReverseSpeed: { type: 'number', default: 15 },// Maximum reverse speed
+                turnSpeed: { type: 'number', default: 60 },      // Degrees per second
+                damping: { type: 'number', default: 0.95 }       // Friction/drag when not accelerating
+            },
+
+            init: function () {
+                this.velocity = 0;
+                this.keys = {};
+                this.laneWidth = 8; // Assumed width of the lane in meters
+
+                // HUD elements
+                this.hudSpeedEntity = document.querySelector('#hud-speed');
+                this.hudWarningEntity = document.querySelector('#hud-warning');
+
+                // Event Listeners for Keyboard Input
+                window.addEventListener('keydown', (e) => { this.keys[e.code] = true; });
+                window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
+            },
+
+            tick: function (time, timeDelta) {
+                if (!timeDelta) return;
+                const dt = timeDelta / 1000; // Delta time in seconds
+
+                let isAccelerating = false;
+                let isBraking = false;
+
+                // 1. Calculate Velocity (Throttle & Brake)
+                if (this.keys['ArrowUp'] || this.keys['KeyW']) {
+                    this.velocity += this.data.acceleration * dt;
+                    isAccelerating = true;
+                }
+                if (this.keys['ArrowDown'] || this.keys['KeyS']) {
+                    this.velocity -= (this.data.acceleration * 1.5) * dt; // Brake harder
+                    isBraking = true;
+                }
+
+                // Apply natural slowing down (friction)
+                if (!isAccelerating && !isBraking) {
+                    this.velocity *= this.data.damping;
+                }
+
+                // Clamp Velocity
+                this.velocity = Math.max(-this.data.maxReverseSpeed, Math.min(this.data.maxSpeed, this.velocity));
+
+                // Stop completely if moving very slowly
+                if (Math.abs(this.velocity) < 0.1 && !isAccelerating && !isBraking) {
+                    this.velocity = 0;
+                }
+
+                // 2. Calculate Rotation (Steering)
+                let turnAmount = 0;
+                if (Math.abs(this.velocity) > 0.5) {
+                    // Only steer if the vehicle is moving
+                    // Turn direction reverses when going backwards
+                    const moveDirection = Math.sign(this.velocity);
+
+                    if (this.keys['ArrowLeft'] || this.keys['KeyA']) {
+                        turnAmount = this.data.turnSpeed * dt * moveDirection;
+                    }
+                    if (this.keys['ArrowRight'] || this.keys['KeyD']) {
+                        turnAmount = -this.data.turnSpeed * dt * moveDirection;
+                    }
+                }
+
+                // Apply Rotation
+                if (turnAmount !== 0) {
+                    let rot = this.el.getAttribute('rotation');
+                    this.el.setAttribute('rotation', { x: rot.x, y: rot.y + turnAmount, z: rot.z });
+                }
+
+                // 3. Calculate Movement (Position)
+                const currentRot = this.el.getAttribute('rotation');
+                // Convert Y rotation from degrees to radians for math
+                const angleRad = currentRot.y * (Math.PI / 180);
+
+                // In A-Frame, default forward is -Z.
+                // We calculate delta X and delta Z based on the rotation angle and velocity.
+                const dx = -Math.sin(angleRad) * this.velocity * dt;
+                const dz = -Math.cos(angleRad) * this.velocity * dt;
+
+                const pos = this.el.getAttribute('position');
+                this.el.setAttribute('position', { x: pos.x + dx, y: pos.y, z: pos.z + dz });
+
+                // 4. Update HUD
+                this.updateHUD(pos);
+            },
+
+            updateHUD: function (position) {
+                // Determine speed in KM/H (Assume 1 A-Frame unit = 1 Meter)
+                // m/s to km/h multiply by 3.6
+                const speedKmh = Math.abs(this.velocity * 3.6).toFixed(0);
+
+                if (this.hudSpeedEntity) {
+                    this.hudSpeedEntity.setAttribute('value', `${speedKmh} KM/H`);
+
+                    // Change color based on speed
+                    if (speedKmh > 100) {
+                        this.hudSpeedEntity.setAttribute('color', '#FF4444'); // Red for speeding
+                    } else if (speedKmh > 60) {
+                        this.hudSpeedEntity.setAttribute('color', '#FFC65C'); // Yellow warning
+                    } else {
+                        this.hudSpeedEntity.setAttribute('color', '#4CC3D9'); // Normal Blue
+                    }
+                }
+
+                // Lane Departure Warning Assistant
+                // We define the center lane as x between -laneWidth/2 and +laneWidth/2
+                if (this.hudWarningEntity) {
+                    const absX = Math.abs(position.x);
+
+                    if (absX > this.laneWidth / 2) {
+                        this.hudWarningEntity.setAttribute('value', 'LDW: Lane Departure!');
+                        this.hudWarningEntity.setAttribute('color', '#FF4444');
+                        // Optional: Add an animated scale effect for warning
+                        this.hudWarningEntity.setAttribute('scale', { x: 1.2, y: 1.2, z: 1.2 });
+                    } else if (absX > (this.laneWidth / 2) - 1.5) {
+                        this.hudWarningEntity.setAttribute('value', 'Caution: Nearing Lane Edge');
+                        this.hudWarningEntity.setAttribute('color', '#FFC65C');
+                        this.hudWarningEntity.setAttribute('scale', { x: 1, y: 1, z: 1 });
+                    } else {
+                        this.hudWarningEntity.setAttribute('value', 'Assistant Active: Safe');
+                        this.hudWarningEntity.setAttribute('color', '#7BC8A4');
+                        this.hudWarningEntity.setAttribute('scale', { x: 1, y: 1, z: 1 });
+                    }
+                }
+            }
+        });
+    </script>
+</head>
+
+<body>
+
+    <!-- On-screen UI overlay -->
+    <div class="ui-instructions">
+        <h1>VR Driving Assistant</h1>
+        <p><span class="key">W</span> or <span class="key">↑</span> Accelerate</p>
+        <p><span class="key">S</span> or <span class="key">↓</span> Brake / Reverse</p>
+        <p><span class="key">A</span> / <span class="key">D</span> or <span class="key">←</span> / <span
+                class="key">→</span> Steer</p>
+        <p style="margin-top: 10px; color: #7BC8A4; font-size: 0.8rem;">Click the VR icon to enter immersive mode
+            (requires Headset).</p>
+    </div>
+
+    <!-- The 3D Scene -->
+    <a-scene background="color: #87CEEB">
+        <!-- Assets defined for potential reuse -->
+        <a-assets>
+            <img id="gridTex" src="https://cdn.aframe.io/a-painter/images/floor.jpg" crossorigin="anonymous">
+            <img id="skyTex" src="https://cdn.aframe.io/360-image-gallery-boilerplate/img/sechelt.jpg"
+                crossorigin="anonymous">
+            <img id="asphaltTex" src="assets/asphalt.png">
+            <img id="leatherTex" src="assets/leather.png">
+            <img id="carbonTex" src="assets/carbon_fiber.png">
+        </a-assets>
+
+        <!-- Environment -->
+        <a-sky src="#skyTex" rotation="0 -90 0"></a-sky>
+
+        <!-- Ground / Road Base -->
+        <a-plane position="0 0 0" rotation="-90 0 0" width="1000" height="1000"
+            material="src: #asphaltTex; repeat: 100 100; roughness: 0.9; color: #555"></a-plane>
+
+        <!-- Main Lane markings (center dashed line) -->
+        <a-plane position="0 0.01 0" rotation="-90 0 0" width="0.2" height="1000" color="#fff"
+            material="transparent: true; opacity: 0.9"></a-plane>
+
+        <!-- Left Lane Boundary -->
+        <a-plane position="-4 0.01 0" rotation="-90 0 0" width="0.2" height="1000" color="#FFC65C"></a-plane>
+
+        <!-- Right Lane Boundary -->
+        <a-plane position="4 0.01 0" rotation="-90 0 0" width="0.2" height="1000" color="#FFC65C"></a-plane>
+
+        <!-- Scenery (Trees/Obstacles) -->
+        <a-cylinder position="-6 1 -10" radius="0.4" height="2" color="#7BC8A4"></a-cylinder>
+        <a-cylinder position="6 1 -20" radius="0.4" height="2" color="#7BC8A4"></a-cylinder>
+        <a-cylinder position="-8 1.5 -35" radius="0.6" height="3" color="#7BC8A4"></a-cylinder>
+        <a-cylinder position="7 1.5 -50" radius="0.5" height="3" color="#7BC8A4"></a-cylinder>
+
+        <!-- An Obstacle on the road -->
+        <a-box position="2 0.5 -40" width="1.5" height="1" depth="1.5" color="#EF2D5E"></a-box>
+
+        <!-- Vehicle Rig -->
+        <a-entity id="vehicle" position="0 0 0" drive-controls>
+
+            <!-- Vehicle Body Outline (Premium Realistic Interior) -->
+            <!-- Dashboard Main Console (Carbon Fiber) -->
+            <a-box position="0 0.65 -0.85" width="2.2" height="0.4" depth="0.6"
+                material="src: #carbonTex; repeat: 2 1; roughness: 0.5; color: #444"></a-box>
+            <!-- Dashboard Top Padding (Leather) -->
+            <a-box position="0 0.87 -0.85" width="2.2" height="0.05" depth="0.6"
+                material="src: #leatherTex; repeat: 4 1; roughness: 0.7; color: #111"></a-box>
+            <!-- Center Console (Leather) -->
+            <a-box position="0.5 0.3 -0.2" width="0.4" height="0.4" depth="1.2"
+                material="src: #leatherTex; repeat: 1 3; roughness: 0.7; color: #1a1a1a"></a-box>
+
+            <!-- Left & Right A-Pillars for realism -->
+            <a-cylinder position="-1.05 1.0 -0.8" rotation="20 0 20" radius="0.05" height="1.0"
+                material="src: #carbonTex; repeat: 1 3; color: #333"></a-cylinder>
+            <a-cylinder position="1.05 1.0 -0.8" rotation="20 0 -20" radius="0.05" height="1.0"
+                material="src: #carbonTex; repeat: 1 3; color: #333"></a-cylinder>
+
+            <!-- Steering Wheel Assembly -->
+            <a-torus position="-0.4 0.82 -0.6" rotation="15 0 0" radius="0.22" radius-tubular="0.025"
+                material="src: #leatherTex; repeat: 5 1; roughness: 0.6; color: #111"></a-torus>
+            <!-- Steering Column -->
+            <a-cylinder position="-0.4 0.82 -0.7" rotation="90 0 0" radius="0.06" height="0.2"
+                material="src: #carbonTex; color: #222"></a-cylinder>
+            <!-- Steering Wheel Spokes -->
+            <a-box position="-0.4 0.82 -0.6" rotation="15 0 90" width="0.4" height="0.05" depth="0.02"
+                material="src: #carbonTex; color: #333"></a-box>
+            <a-box position="-0.4 0.72 -0.61" rotation="15 0 0" width="0.05" height="0.2" depth="0.02"
+                material="src: #carbonTex; color: #333"></a-box>
+
+            <!-- Windshield glass -->
+            <a-plane position="0 1.2 -1" rotation="-20 0 0" width="2" height="1.2"
+                material="color: #4CC3D9; transparent: true; opacity: 0.2; side: double"></a-plane>
+
+            <!-- Driver's Camera inside the vehicle -->
+            <a-entity camera look-controls="pointerLockEnabled: false" position="-0.4 1.2 0"
+                wasd-controls="enabled: false">
+
+                <!-- Advanced HUD System attached to Camera -->
+                <a-entity id="hud" position="0 0 -0.8">
+
+                    <!-- HUD Background / Glass panel -->
+                    <a-plane position="0 -0.2 0" width="1.2" height="0.35"
+                        material="color: #000; transparent: true; opacity: 0.6" shadow></a-plane>
+
+                    <!-- Speedometer Text -->
+                    <a-text id="hud-speed" value="0 KM/H" position="0 0.02 0.01" align="center" color="#4CC3D9"
+                        width="2" font="monoid" scale="1.5 1.5 1.5">
+                    </a-text>
+
+                    <!-- Warning Assistant Text -->
+                    <a-text id="hud-warning" value="System Initializing..." position="0 -0.12 0.01" align="center"
+                        color="#7BC8A4" width="1.8" font="exo2bold">
+                    </a-text>
+
+                    <!-- decorative HUD frame -->
+                    <a-entity line="start: -0.6 -0.37 0.02; end: 0.6 -0.37 0.02; color: #4CC3D9"></a-entity>
+                    <a-entity line="start: -0.6 -0.02 0.02; end: 0.6 -0.02 0.02; color: #555"></a-entity>
+                </a-entity>
+
+            </a-entity>
+        </a-entity>
+
+        <!-- Lighting -->
+        <a-light type="ambient" color="#BBB"></a-light>
+        <a-light type="directional" color="#FFF" intensity="0.6" position="-0.5 1 1" castShadow="true"></a-light>
+
+    </a-scene>
+
+</body>
+
+</html>
